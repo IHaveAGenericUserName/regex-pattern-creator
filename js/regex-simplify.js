@@ -251,6 +251,40 @@
       }
 
       const merged = AST.coalesceLiteralsInSequence(collapsedWildcards);
+
+      // Auto-heal awkward mid-folder splits like `test agent( 2\testagent1|\testagentd)`
+      // where a literal folder stem (not ending in `\` or `/`) is immediately followed by a Group(Alternation)
+      // whose branches contain path separators AND at least one branch starts with whitespace or `\`!
+      if (
+        opts.factorPrefixes &&
+        merged.length === 2 &&
+        merged[0].type === 'Literal' &&
+        !/[\\/\s]$/.test(merged[0].value || '') &&
+        merged[1].type === 'Group' &&
+        (merged[1].kind === 'capturing' || merged[1].kind === 'noncapturing') &&
+        merged[1].body &&
+        merged[1].body.type === 'Alternation'
+      ) {
+        const subBranches = merged[1].body.branches;
+        const hasPathsInBranches = subBranches.some((b) =>
+          branchContainsPathSeparators(splitIntoFactorTokens(b))
+        );
+        const hasAwkwardMidFolderContinuation = subBranches.some((b) => {
+          const toks = splitIntoFactorTokens(b);
+          return toks.length > 0 && isWhitespaceToken(toks[0]);
+        });
+        if (hasPathsInBranches && hasAwkwardMidFolderContinuation && subBranches.length <= 12) {
+          changes.push(`Restored full folder names from mid-folder split "${merged[0].value}(...)"`);
+          const expandedBranches = subBranches.map((b) =>
+            AST.buildSequenceFromTokens([
+              AST.cloneAST(merged[0]),
+              ...AST.flattenSequenceElements(AST.cloneAST(b))
+            ])
+          );
+          return Nodes.alternation(expandedBranches);
+        }
+      }
+
       if (merged.length === 0) return Nodes.sequence([]);
       if (merged.length === 1) return merged[0];
       return Nodes.sequence(merged);
@@ -337,13 +371,87 @@
     );
   }
 
-  /* ------------------------------------------------------------------------
-   * Prefix Factoring (Trie over Readable Path / Command Boundary Tokens)
-   * Groups branches sharing >= 1 meaningful leading token (avoiding grouping
-   * SOLELY on a single leading `\` if the next folder differs completely, e.g.
-   * `\Device\...` vs `\Users\...` won't awkwardly become `\(Device\...|Users\...)`
-   * unless they share at least one word/segment token!).
-   * ------------------------------------------------------------------------ */
+  function isPathSeparatorToken(tok) {
+    return tok && tok.type === 'Literal' && /^[\\/]+$/.test(tok.value || '');
+  }
+
+  function isWhitespaceToken(tok) {
+    if (!tok) return false;
+    if (tok.type === 'Literal' && /^\s+$/.test(tok.value || '')) return true;
+    if (tok.type === 'Escape' && tok.code === 's') return true;
+    if (
+      tok.type === 'Quantifier' &&
+      tok.body &&
+      tok.body.type === 'Escape' &&
+      tok.body.code === 's'
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function branchContainsPathSeparators(tokens) {
+    return tokens.some((t) => isPathSeparatorToken(t));
+  }
+
+  /**
+   * Trims `lcpLen` back so that in path-based branches we NEVER slice a folder
+   * or filename in half at a space boundary (e.g. preventing `test agent 2\testagent1`
+   * + `test agent\testagentd` from fracturing into `test agent( 2\testagent1|\testagentd)`!).
+   *
+   * Rule:
+   * - If the branches in the group contain path separators (`\` or `/`), a shared prefix
+   *   is ONLY valid if it ends cleanly on a path separator (`\` or `/`), OR right before
+   *   an optional qualifier group like `(\.internal)?` / `(\s+\(x86\))?` followed by a path separator,
+   *   OR consumes the entire token list of one of the branches followed immediately by a path separator
+   *   or optional group in the other branches!
+   * - In command-line branches (no path separators in the diverging tails, e.g.
+   *   `scriptshell -NonInteractive ($env:...)` vs `scriptshell -NonInteractive [Core...]`),
+   *   splitting at whitespace boundaries (` `) remains completely allowed!
+   */
+  function adjustLcpToCleanPathBoundary(group, rawLcpLen) {
+    if (rawLcpLen <= 0) return 0;
+    const firstToks = group[0].tokens;
+    const isPathContext = group.some((g) => branchContainsPathSeparators(g.tokens));
+    if (!isPathContext) {
+      return rawLcpLen;
+    }
+
+    let len = rawLcpLen;
+    while (len > 0) {
+      const lastPrefixTok = firstToks[len - 1];
+
+      // 1. Cleanest boundary: prefix ends directly on `\` or `/` (e.g. `Windows\`, `NebulaSuite\`)
+      if (isPathSeparatorToken(lastPrefixTok)) {
+        return len;
+      }
+
+      // 2. Prefix ends right before a Quantifier (`(\.internal)?` or `(\s+\(x86\))?`) or before `\` in all branches
+      // ONLY if the remaining tokens of EVERY branch start with either an optional group or a dot/separator
+      // (and NOT a space + word like `' '` + `'2'` in `'test agent 2\...'`!)
+      const allRemaindersStartAtQualifierOrSep = group.every((g) => {
+        if (len >= g.tokens.length) return true;
+        const nextTok = g.tokens[len];
+        // Never allow remainder in a path branch to start with whitespace (which means we split mid-folder name!)
+        if (isWhitespaceToken(nextTok)) return false;
+        // Allow remainder starting with optional group `(\.internal)?` or `.internal` domain suffix
+        if (nextTok.type === 'Quantifier' && nextTok.min === 0) return true;
+        if (nextTok.type === 'Literal' && /^\.[a-zA-Z0-9]+$/.test(nextTok.value || '')) return true;
+        return false;
+      });
+
+      // Also verify that none of the branches continues the same folder word after a space
+      // Specifically: if one branch has `\` at `g.tokens[len]` (`test agent\...`) while another has `' '` (`test agent 2\...`),
+      // `allRemaindersStartAtQualifierOrSep` is FALSE because `\` is not a qualifier and `' '` is whitespace,
+      // so `len` backs up until the previous `\`!
+      if (allRemaindersStartAtQualifierOrSep) {
+        return len;
+      }
+
+      len--;
+    }
+    return 0;
+  }
   function isTrivialSeparatorToken(tok) {
     return tok.type === 'Literal' && /^([\\/]+|\s+)$/.test(tok.value || '');
   }
@@ -420,6 +528,8 @@
         }
         lcpLen = k;
       }
+
+      lcpLen = adjustLcpToCleanPathBoundary(group, lcpLen);
 
       const prefixTokens = firstToks.slice(0, lcpLen);
       if (!hasMeaningfulPrefix(prefixTokens)) {

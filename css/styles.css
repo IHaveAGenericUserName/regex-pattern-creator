@@ -608,6 +608,16 @@ button, select, input, textarea {
   stroke: var(--flow-class-border);
 }
 
+.flow-node-group.kind-separator .flow-node-rect {
+  fill: var(--bg-panel-alt);
+  stroke: var(--border);
+  stroke-dasharray: 2 2;
+}
+
+.flow-node-group.kind-separator .flow-node-text {
+  fill: var(--text-secondary);
+}
+
 .flow-node-group.kind-collapsed-alt .flow-node-rect {
   fill: var(--purple-soft);
   stroke: var(--purple);

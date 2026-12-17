@@ -751,11 +751,108 @@
 
   /* ------------------------------------------------------------------------
    * Visual Grouping for Flow Graph & Outline Tree
-   * Groups consecutive path tokens into readable visual cards (e.g.
-   * `\Device\HarddiskVolume[1-9]\` or `.*`) while keeping groups/alternations distinct.
+   * Groups consecutive path tokens into readable visual cards:
+   * - Keeps root paths like `\Device\HarddiskVolume[1-9]\` together as one card
+   * - Splits intermediate folder segments from the trailing filename/binary stem
+   *   (e.g. `test agent 2\testagent1` -> `test agent 2\` [folder] + `testagent1` [binary])
+   *   so folders and binaries are always visually distinct cards!
    * ------------------------------------------------------------------------ */
+  const EXECUTABLE_EXT_RE = /^\.(exe|ps1|dll|bat|cmd|msi|vbs|js|sys|scr|com|cpl)$/i;
+
+  function isExecutableExtensionCard(card) {
+    if (!card) return false;
+    const text = formatNodeDisplayText(card).trim();
+    return EXECUTABLE_EXT_RE.test(text);
+  }
+
+  // Returns true when a card starts with a path separator `\` or `/` or share suffix `$\`
+  // (e.g. `\`, `\.*`, `$\`), indicating the preceding group/alternation represents folder/share names!
+  function isFolderFollowingCard(card) {
+    if (!card) return false;
+    const text = formatNodeDisplayText(card);
+    return /^[\\/]/.test(text) || /^\$[\\/]/.test(text);
+  }
+
+  function startsWithExecutableExtension(elements, startIdx) {
+    if (startIdx >= elements.length) return false;
+    const el = elements[startIdx];
+    if (el.type === 'Literal') {
+      return /^\.(exe|ps1|dll|bat|cmd|msi|vbs|js|sys|scr|com|cpl)\b/i.test(el.value || '');
+    }
+    return false;
+  }
+
+  function splitLiteralFolderAndLeaf(litNode, hasMoreElementsAfter, followedByExt) {
+    const val = litNode.value || '';
+    if (!val) return [litNode];
+
+    // Only split `folder\leaf` (or `\leaf`) when there is a non-empty leaf after the last `\`
+    // AND either this is the end of the sequence (`!hasMoreElementsAfter`) OR the next element is an extension!
+    if (hasMoreElementsAfter && !followedByExt) {
+      return [litNode];
+    }
+
+    const lastSlash = Math.max(val.lastIndexOf('\\'), val.lastIndexOf('/'));
+    if (lastSlash < 0 || lastSlash === val.length - 1) {
+      return [litNode];
+    }
+
+    const folderPart = val.slice(0, lastSlash + 1);
+    const leafPart = val.slice(lastSlash + 1);
+
+    // Keep UNC server roots (`\\server`) intact if `folderPart === '\\\\'`,
+    // otherwise split single `\` from `\leaf` (e.g. `\testagentd` -> `\` + `testagentd`!)
+    if (folderPart === '\\\\') {
+      return [litNode];
+    }
+
+    return [
+      {
+        id: litNode.id,
+        sourceIds: [litNode.id],
+        type: 'Literal',
+        value: folderPart,
+        raw: escapeLiteralString(folderPart)
+      },
+      {
+        id: litNode.id,
+        sourceIds: [litNode.id],
+        type: 'Literal',
+        value: leafPart,
+        raw: escapeLiteralString(leafPart),
+        isSplitLeaf: true
+      }
+    ];
+  }
+
   function groupSequenceForDisplay(seqNode) {
-    const elements = flattenSequenceElements(seqNode);
+    const rawElements = flattenSequenceElements(seqNode);
+
+    // Pre-pass: split trailing `folder\binary` literals so folder (`purple`) and binary (`green`) get separate visual cards!
+    const elements = [];
+    for (let i = 0; i < rawElements.length; i++) {
+      const el = rawElements[i];
+      if (el.type === 'Literal') {
+        const hasMore = i < rawElements.length - 1;
+        const followedByExt = startsWithExecutableExtension(rawElements, i + 1);
+        const prev = i > 0 ? rawElements[i - 1] : null;
+        const precededByWildcard =
+          prev && prev.type === 'Quantifier' && prev.body && prev.body.type === 'Dot';
+        const tagged = precededByWildcard
+          ? Object.assign({}, el, { _precededByWildcard: true })
+          : el;
+        const parts = splitLiteralFolderAndLeaf(tagged, hasMore, followedByExt);
+        if (parts.length === 2) {
+          elements.push(parts[0]);
+          // Mark boundary so flushBuffer separates folder card from binary leaf card!
+          elements.push({ type: '__CARD_BREAK__' });
+          elements.push(parts[1]);
+          continue;
+        }
+      }
+      elements.push(el);
+    }
+
     const cards = [];
     let buffer = [];
 
@@ -766,7 +863,7 @@
       } else {
         cards.push({
           id: buffer[0].id,
-          sourceIds: buffer.map((b) => b.id),
+          sourceIds: Array.from(new Set(buffer.map((b) => b.id))),
           type: 'DisplaySegment',
           elements: buffer.slice()
         });
@@ -776,6 +873,10 @@
 
     for (let i = 0; i < elements.length; i++) {
       const el = elements[i];
+      if (el.type === '__CARD_BREAK__') {
+        flushBuffer();
+        continue;
+      }
 
       // Wildcards `.*` or `.+` get their own clean wildcard badge!
       const isDotWildcard =
@@ -797,11 +898,38 @@
         flushBuffer();
         cards.push(el);
       } else {
+        // Also break card right after a path separator `\` if the buffer already holds a folder segment
+        // AND the remaining elements up to the end (or next branching node) form a clean leaf binary!
         buffer.push(el);
+        if (
+          el.type === 'Literal' &&
+          /[\\/]$/.test(el.value || '') &&
+          !isRootDeviceIncompletePrefix(buffer, elements, i)
+        ) {
+          // Peek ahead: if next element is a pure leaf literal (no slashes) at the end of sequence, split card here!
+          const nextEl = elements[i + 1];
+          const afterNext = elements[i + 2];
+          if (
+            nextEl &&
+            nextEl.type === 'Literal' &&
+            !/[\\/]/.test(nextEl.value || '') &&
+            (!afterNext || startsWithExecutableExtension(elements, i + 2))
+          ) {
+            flushBuffer();
+          }
+        }
       }
     }
     flushBuffer();
     return cards;
+  }
+
+  function isRootDeviceIncompletePrefix(buffer, elements, idx) {
+    // Keep `\Device\HarddiskVolume[1-9]\` together rather than breaking after `\Device\`
+    const combined = buffer
+      .map((b) => (b.type === 'Literal' ? b.value : serializeAST(b)))
+      .join('');
+    return /^\\Device\\$/i.test(combined);
   }
 
   // Human-friendly label for display nodes (unescapes `\\` -> `\`, `\.` -> `.`, keeping regex classes readable)
@@ -1301,6 +1429,8 @@
     coalesceLiteralsInSequence,
     buildSequenceFromTokens,
     groupSequenceForDisplay,
+    isExecutableExtensionCard,
+    isFolderFollowingCard,
     formatNodeDisplayText,
     validateRE2Compatibility,
     findNodeById,

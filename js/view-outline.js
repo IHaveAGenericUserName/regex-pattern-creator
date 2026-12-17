@@ -27,11 +27,12 @@
 
       const rootUl = document.createElement('ul');
       rootUl.className = 'outline-list outline-root';
-      renderNodeIntoList(currentAst, rootUl, 0, 'Pattern Root');
+      renderNodeIntoList(currentAst, rootUl, 0, 'Pattern Root', { feedsExe: false, feedsFolder: false });
       containerEl.appendChild(rootUl);
     }
 
-    function renderNodeIntoList(node, parentUl, depth, roleBadge) {
+    function renderNodeIntoList(node, parentUl, depth, roleBadge, ctx) {
+      const context = ctx || { feedsExe: false, feedsFolder: false };
       if (!node) return;
 
       // Simplify display: unwrap pure Group wrapping an Alternation so users don't see double indentation for every `(...)`
@@ -45,7 +46,7 @@
           node.kind === 'noncapturing'
             ? `OR (?:…) · ${node.body.branches.length}`
             : `OR (…) · ${node.body.branches.length}`;
-        renderAlternationItem(node.body, parentUl, depth, badge, node);
+        renderAlternationItem(node.body, parentUl, depth, badge, node, context);
         return;
       }
 
@@ -55,7 +56,8 @@
           parentUl,
           depth,
           `OR · ${node.branches.length} branches`,
-          null
+          null,
+          context
         );
         return;
       }
@@ -82,18 +84,19 @@
             parentUl,
             depth,
             `${qLabel} · ${alt.branches.length} options`,
-            node
+            node,
+            context
           );
           return;
         }
       }
 
-      if (node.type === 'Sequence') {
+      if (node.type === 'Sequence' || node.type === 'Literal') {
         const cards = AST.groupSequenceForDisplay(node);
         // If this sequence is a single card, render directly as a leaf row
         if (cards.length <= 1) {
           const single = cards[0] || node;
-          renderLeafRow(single, parentUl, depth, roleBadge, node.id);
+          renderLeafRow(single, parentUl, depth, roleBadge, node.id, context);
           return;
         }
 
@@ -137,7 +140,14 @@
           const childUl = document.createElement('ul');
           childUl.className = 'outline-list';
           cards.forEach((card, idx) => {
-            renderNodeIntoList(card, childUl, depth + 1, `Step ${idx + 1}`);
+            const isLast = idx === cards.length - 1;
+            const nextCard = !isLast ? cards[idx + 1] : null;
+            const nextIsExeExt = nextCard && AST.isExecutableExtensionCard(nextCard);
+            const nextIsFolderSep = nextCard && AST.isFolderFollowingCard(nextCard);
+            renderNodeIntoList(card, childUl, depth + 1, `Step ${idx + 1}`, {
+              feedsExe: (isLast && context.feedsExe) || !!nextIsExeExt,
+              feedsFolder: (isLast && context.feedsFolder) || !!nextIsFolderSep
+            });
           });
           li.appendChild(childUl);
         }
@@ -145,10 +155,10 @@
         return;
       }
 
-      renderLeafRow(node, parentUl, depth, roleBadge, node.id);
+      renderLeafRow(node, parentUl, depth, roleBadge, node.id, context);
     }
 
-    function renderAlternationItem(altNode, parentUl, depth, badgeText, outerWrapperNode) {
+    function renderAlternationItem(altNode, parentUl, depth, badgeText, outerWrapperNode, ctx) {
       const li = document.createElement('li');
       li.className = 'outline-item';
       const primaryId = altNode.id;
@@ -190,7 +200,7 @@
         const childUl = document.createElement('ul');
         childUl.className = 'outline-list';
         altNode.branches.forEach((branch, idx) => {
-          renderNodeIntoList(branch, childUl, depth + 1, `Branch ${idx + 1}`);
+          renderNodeIntoList(branch, childUl, depth + 1, `Branch ${idx + 1}`, ctx);
         });
         li.appendChild(childUl);
       }
@@ -198,7 +208,8 @@
       parentUl.appendChild(li);
     }
 
-    function renderLeafRow(item, parentUl, depth, roleBadge, fallbackId) {
+    function renderLeafRow(item, parentUl, depth, roleBadge, fallbackId, ctx) {
+      const context = ctx || {};
       const li = document.createElement('li');
       li.className = 'outline-item';
       const label = AST.formatNodeDisplayText(item);
@@ -206,6 +217,13 @@
 
       let badgeText = roleBadge || item.type;
       let badgeClass = 'badge-lit';
+      const isSep = /^\$?[\\/]+$/.test(label);
+      const isExe =
+        !isSep &&
+        (/\.(exe|ps1|dll|bat|cmd|msi|vbs|js|sys|scr|com|cpl)\b/i.test(label) ||
+          /^\.(exe|ps1|dll|bat|cmd|msi|vbs|js|sys|scr|com|cpl)$/i.test(label.trim()) ||
+          (context.feedsExe && !/[\\/]$/.test(label)));
+
       if (item.type === 'Quantifier' && item.body && item.body.type === 'Dot') {
         badgeText = 'WILDCARD';
         badgeClass = 'badge-wild';
@@ -215,8 +233,14 @@
       } else if (item.type === 'CharClass' || item.type === 'Escape') {
         badgeText = 'CLASS';
         badgeClass = 'badge-class';
-      } else if (/\.(exe|ps1|dll|bat|cmd)\b/i.test(label)) {
+      } else if (isSep) {
+        badgeText = 'SEP';
+      } else if (isExe) {
+        badgeText = 'BINARY';
         badgeClass = 'badge-exe';
+      } else if (/[\\/]/.test(label) || context.feedsFolder) {
+        badgeText = 'FOLDER';
+        badgeClass = 'badge-folder';
       }
 
       const row = buildRowElement({

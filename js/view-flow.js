@@ -113,9 +113,13 @@
 
     /* ----------------------------------------------------------------------
      * Layout Engine: Recursively computes bounding box { width, height, midY, render(parentG, x, y) }
-     * `midY` is the vertical entry/exit rail coordinate relative to top `y`!
+     * `ctx` carries { feedsExe, feedsFolder } leftward into preceding groups/alternations:
+     * - `feedsExe`: right rail flows into a factored `.exe`/`.ps1` extension -> colors binary stems Green!
+     * - `feedsFolder`: right rail flows into a `\` or `$\` path separator -> colors folder names
+     *   like `(System32|SysWOW64|WinSxS)` and `(core|pkgshare|opsadmin)` Purple!
      * ---------------------------------------------------------------------- */
-    function buildLayout(node) {
+    function buildLayout(node, ctx) {
+      const context = ctx || { feedsExe: false, feedsFolder: false };
       if (!node) return buildTerminalCard({ id: 'empty', type: 'Literal', value: '(empty)' }, 'empty');
 
       // Unwrap pure capturing/noncapturing Group if not quantified, while attaching group frame metadata
@@ -131,7 +135,7 @@
         ) {
           return buildTerminalCard(node, 'warning', AST.serializeAST(node));
         }
-        const innerLayout = buildLayout(node.body);
+        const innerLayout = buildLayout(node.body, context);
         // Propagate group's node ID so clicking or tracing the group works seamlessly
         innerLayout.wrapperGroupId = node.id;
         return innerLayout;
@@ -147,35 +151,36 @@
         if (isSimpleEscapeQuant) {
           return buildTerminalCard(node, 'class', AST.serializeAST(node));
         }
-        return buildQuantifierLayout(node);
+        return buildQuantifierLayout(node, context);
       }
 
-      if (node.type === 'Sequence') {
+      if (node.type === 'Sequence' || node.type === 'Literal') {
         const displayCards = AST.groupSequenceForDisplay(node);
         if (displayCards.length === 0) {
           return buildTerminalCard(node, 'empty', '(empty)');
         }
         if (displayCards.length === 1) {
-          return buildDisplayItemLayout(displayCards[0]);
+          return buildDisplayItemLayout(displayCards[0], context);
         }
-        return buildSequenceLayout(node, displayCards);
+        return buildSequenceLayout(node, displayCards, context);
       }
 
       if (node.type === 'Alternation') {
-        return buildAlternationLayout(node);
+        return buildAlternationLayout(node, context);
       }
 
-      return buildDisplayItemLayout(node);
+      return buildDisplayItemLayout(node, context);
     }
 
-    function buildDisplayItemLayout(item) {
+    function buildDisplayItemLayout(item, ctx) {
+      const context = ctx || { feedsExe: false, feedsFolder: false };
       if (item.type === 'DisplaySegment') {
         const label = AST.formatNodeDisplayText(item);
-        return buildTerminalCard(item, classifySegmentKind(label, item), label);
+        return buildTerminalCard(item, classifySegmentKind(label, item, context), label);
       }
       if (item.type === 'Literal') {
         const label = AST.formatNodeDisplayText(item);
-        return buildTerminalCard(item, classifySegmentKind(label, item), label);
+        return buildTerminalCard(item, classifySegmentKind(label, item, context), label);
       }
       if (item.type === 'Anchor') {
         return buildTerminalCard(item, 'anchor', AST.formatNodeDisplayText(item));
@@ -186,13 +191,28 @@
       if (item.type === 'Dot') {
         return buildTerminalCard(item, 'wildcard', '. (1 char)');
       }
-      return buildLayout(item);
+      return buildLayout(item, context);
     }
 
-    function classifySegmentKind(label, item) {
+    function classifySegmentKind(label, item, ctx) {
+      const context = ctx || {};
       if (/\\Device\\HarddiskVolume|\\Device\\Mup|[A-Za-z]:\\/i.test(label)) return 'rootpath';
-      if (/\.(exe|ps1|dll|bat|cmd|msi|vbs)\b/i.test(label)) return 'executable';
-      if (/[\\/]/.test(label)) return 'folder';
+      // Standalone path separator (`\` or `/` or `$\`) gets a compact divider badge rather than a wide Purple folder box!
+      if (/^\$?[\\/]+$/.test(label)) return 'separator';
+      if (/\.(exe|ps1|dll|bat|cmd|msi|vbs|js|sys|scr|com|cpl)\b/i.test(label)) return 'executable';
+      // Standalone factored extension like `.exe` or `.ps1`
+      if (/^\.(exe|ps1|dll|bat|cmd|msi|vbs|js|sys|scr|com|cpl)$/i.test(label.trim())) {
+        return 'executable';
+      }
+      // Terminal card flowing directly into a factored `.exe` / `.ps1` extension -> Green executable!
+      if (context.feedsExe && !/[\\/]$/.test(label)) {
+        return 'executable';
+      }
+      // Folder name containing `\` (e.g. `Windows\`, `AcmeCorp\`) OR flowing directly into a `\` separator
+      // (e.g. `System32`, `SysWOW64`, `WinSxS` inside `(System32|SysWOW64|WinSxS)?\`) -> Purple folder!
+      if (/[\\/]/.test(label) || context.feedsFolder) {
+        return 'folder';
+      }
       return 'literal';
     }
 
@@ -221,7 +241,9 @@
       const displayStr = String(text || '');
       const truncated =
         displayStr.length > 54 ? displayStr.slice(0, 51) + '…' : displayStr;
-      const boxW = Math.max(54, Math.round(truncated.length * CHAR_WIDTH + 24));
+      const minW = kind === 'separator' ? 28 : 54;
+      const padW = kind === 'separator' ? 14 : 24;
+      const boxW = Math.max(minW, Math.round(truncated.length * CHAR_WIDTH + padW));
       const boxH = NODE_HEIGHT;
 
       return {
@@ -287,8 +309,18 @@
       return classes.join(' ');
     }
 
-    function buildSequenceLayout(seqNode, displayCards) {
-      const childLayouts = displayCards.map((c) => buildDisplayItemLayout(c));
+    function buildSequenceLayout(seqNode, displayCards, ctx) {
+      const context = ctx || { feedsExe: false, feedsFolder: false };
+      const childLayouts = displayCards.map((c, idx) => {
+        const isLast = idx === displayCards.length - 1;
+        const nextCard = !isLast ? displayCards[idx + 1] : null;
+        const nextIsExeExt = nextCard && AST.isExecutableExtensionCard(nextCard);
+        const nextIsFolderSep = nextCard && AST.isFolderFollowingCard(nextCard);
+        return buildDisplayItemLayout(c, {
+          feedsExe: (isLast && context.feedsExe) || !!nextIsExeExt,
+          feedsFolder: (isLast && context.feedsFolder) || !!nextIsFolderSep
+        });
+      });
       let maxAbove = 0;
       let maxBelow = 0;
       let totalW = 0;
@@ -334,8 +366,8 @@
       };
     }
 
-    function buildQuantifierLayout(quantNode) {
-      const inner = buildLayout(quantNode.body);
+    function buildQuantifierLayout(quantNode, ctx) {
+      const inner = buildLayout(quantNode.body, ctx);
       const isOptional = quantNode.min === 0;
       const isRepeatable = quantNode.max > 1;
       const topPad = isOptional ? OPT_PAD_TOP : 6;
@@ -421,7 +453,7 @@
       };
     }
 
-    function buildAlternationLayout(altNode) {
+    function buildAlternationLayout(altNode, ctx) {
       const branches = altNode.branches || [];
       const isTarget =
         altNode.id === previewTargetNodeId || altNode.id === selectedNodeId;
@@ -485,7 +517,7 @@
         };
       }
 
-      const branchLayouts = branches.map((b) => buildLayout(b));
+      const branchLayouts = branches.map((b) => buildLayout(b, ctx));
       let maxBranchW = 0;
       let totalH = 0;
       branchLayouts.forEach((bl, idx) => {
