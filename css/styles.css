@@ -410,12 +410,106 @@ button, select, input, textarea {
   grid-template-rows: 58% 42%;
 }
 
-.visualizer-stage.is-split .viz-canvas.is-hidden {
+.visualizer-stage.is-split #flowCanvas.is-hidden,
+.visualizer-stage.is-split #outlineCanvas.is-hidden {
   display: block;
 }
 
 .visualizer-stage.is-split #flowCanvas {
   border-bottom: 1px solid var(--border);
+}
+
+/* --------------------------------------------------------------------------
+ * Alphabetical Expanded Flat List View
+ * -------------------------------------------------------------------------- */
+.flatlist-pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.flatlist-pane.is-hidden {
+  display: none;
+}
+
+.flatlist-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.flatlist-controls-left,
+.flatlist-controls-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.flatlist-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.flatlist-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  line-height: 1.45;
+}
+
+.flatlist-row:hover {
+  background: var(--bg-hover);
+}
+
+.flatlist-num {
+  color: var(--text-muted);
+  font-size: 11px;
+  min-width: 32px;
+  text-align: right;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.flatlist-text {
+  color: var(--text-primary);
+  word-break: break-all;
+  flex: 1;
+}
+
+.flatlist-copy-line {
+  opacity: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.flatlist-row:hover .flatlist-copy-line {
+  opacity: 1;
+}
+
+.flatlist-copy-line:hover {
+  color: var(--text-primary);
+  border-color: var(--accent);
 }
 
 /* --------------------------------------------------------------------------

@@ -68,8 +68,10 @@
     prettyMode: false,
     preferNonCapturing: false,
     selectedNodeId: null,
-    activeView: 'flow', // 'flow' | 'outline' | 'split'
+    activeView: 'flow', // 'flow' | 'outline' | 'flatlist' | 'split'
     activeSidebarTab: 'add', // 'add' | 'simplify' | 'test'
+    searchQuery: '',
+    lastFlatLines: [],
     tracedTestRowIndex: -1,
     currentMergePlan: null,
     selectedCandidateIdx: 0,
@@ -217,6 +219,7 @@
     // Update Visualizations
     flowView.setAST(state.ast, options.autoFit);
     outlineView.setAST(state.ast);
+    refreshFlatListView();
 
     // Re-evaluate Smart Add Preview, Linter, and Live Test Bench
     refreshSmartMergePreview();
@@ -914,6 +917,100 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+   * Alphabetical Expanded Flat Pattern List View
+   * ------------------------------------------------------------------------ */
+  function refreshFlatListView() {
+    const bodyEl = document.getElementById('flatListBody');
+    const badgeEl = document.getElementById('flatListCountBadge');
+    if (!bodyEl || !badgeEl) return;
+
+    if (!state.ast) {
+      state.lastFlatLines = [];
+      badgeEl.textContent = '0 patterns';
+      bodyEl.innerHTML = '<div class="section-desc">Enter a regex pattern to view its alphabetical expanded list.</div>';
+      return;
+    }
+
+    const expandOptionals = document.getElementById('chkFlatExpandOptionals').checked;
+    const stripOuterWildcards = document.getElementById('chkFlatStripOuterWild').checked;
+    const unescapeDisplay = document.getElementById('chkFlatUnescape').checked;
+
+    const expanded = AST.expandPatternCombinations(state.ast, {
+      expandOptionals,
+      stripOuterWildcards,
+      unescapeDisplay,
+      maxCombinations: 10000
+    });
+
+    const query = (state.searchQuery || '').toLowerCase();
+    const visibleLines = query
+      ? expanded.lines.filter((line) => line.toLowerCase().includes(query))
+      : expanded.lines;
+
+    state.lastFlatLines = visibleLines;
+
+    if (query) {
+      badgeEl.className = 'status-pill is-ok';
+      badgeEl.textContent = `${visibleLines.length.toLocaleString()} / ${expanded.totalCount.toLocaleString()} matching`;
+    } else if (expanded.truncated) {
+      badgeEl.className = 'status-pill is-warn';
+      badgeEl.textContent = `${expanded.totalCount.toLocaleString()}+ patterns (capped at 10,000)`;
+    } else {
+      badgeEl.className = 'status-pill is-ok';
+      badgeEl.textContent = `${expanded.totalCount.toLocaleString()} pattern${expanded.totalCount === 1 ? '' : 's'} (A→Z)`;
+    }
+
+    if (visibleLines.length === 0) {
+      bodyEl.innerHTML = query
+        ? `<div class="section-desc">No expanded patterns match filter "${escapeHtml(state.searchQuery)}".</div>`
+        : '<div class="section-desc">No patterns generated.</div>';
+      return;
+    }
+
+    bodyEl.innerHTML = visibleLines
+      .map(
+        (line, idx) => `
+        <div class="flatlist-row">
+          <span class="flatlist-num">${idx + 1}.</span>
+          <span class="flatlist-text">${escapeHtml(line)}</span>
+          <button type="button" class="flatlist-copy-line" data-line-idx="${idx}" title="Copy single pattern">Copy</button>
+        </div>
+      `
+      )
+      .join('');
+
+    bodyEl.querySelectorAll('.flatlist-copy-line').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const i = parseInt(btn.dataset.lineIdx, 10);
+        const text = state.lastFlatLines[i] || '';
+        copyTextToClipboard(text, 'Copied single pattern line!');
+      });
+    });
+  }
+
+  function copyTextToClipboard(text, toastMessage) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => showToast(toastMessage))
+        .catch(() => fallbackCopyText(text, toastMessage));
+    } else {
+      fallbackCopyText(text, toastMessage);
+    }
+  }
+
+  function fallbackCopyText(text, toastMessage) {
+    const tmp = document.createElement('textarea');
+    tmp.value = text;
+    document.body.appendChild(tmp);
+    tmp.select();
+    document.execCommand('copy');
+    document.body.removeChild(tmp);
+    showToast(toastMessage);
+  }
+
   function switchVisualizerMode(mode) {
     state.activeView = mode;
     document.querySelectorAll('.view-tab').forEach((btn) => {
@@ -922,18 +1019,27 @@
     const stage = document.getElementById('visualizerStage');
     const flowEl = document.getElementById('flowCanvas');
     const outEl = document.getElementById('outlineCanvas');
+    const flatEl = document.getElementById('flatListCanvas');
 
     stage.classList.toggle('is-split', mode === 'split');
     if (mode === 'flow') {
       flowEl.classList.remove('is-hidden');
       outEl.classList.add('is-hidden');
+      flatEl.classList.add('is-hidden');
       flowView.fitToScreen();
     } else if (mode === 'outline') {
       flowEl.classList.add('is-hidden');
       outEl.classList.remove('is-hidden');
+      flatEl.classList.add('is-hidden');
+    } else if (mode === 'flatlist') {
+      flowEl.classList.add('is-hidden');
+      outEl.classList.add('is-hidden');
+      flatEl.classList.remove('is-hidden');
+      refreshFlatListView();
     } else {
       flowEl.classList.remove('is-hidden');
       outEl.classList.remove('is-hidden');
+      flatEl.classList.add('is-hidden');
       flowView.fitToScreen();
     }
   }
@@ -1087,8 +1193,35 @@
 
     document.getElementById('treeSearchInput').addEventListener('input', (e) => {
       const q = e.target.value.trim();
+      state.searchQuery = q;
       flowView.setSearchQuery(q);
       outlineView.setSearchQuery(q);
+      refreshFlatListView();
+    });
+
+    // Alphabetical Flat List View controls
+    ['chkFlatExpandOptionals', 'chkFlatStripOuterWild', 'chkFlatUnescape'].forEach((id) => {
+      document.getElementById(id).addEventListener('change', refreshFlatListView);
+    });
+
+    document.getElementById('copyFlatListBtn').addEventListener('click', () => {
+      const text = state.lastFlatLines.join('\n');
+      copyTextToClipboard(
+        text,
+        `Copied ${state.lastFlatLines.length.toLocaleString()} sorted patterns to clipboard!`
+      );
+    });
+
+    document.getElementById('downloadFlatListBtn').addEventListener('click', () => {
+      const text = state.lastFlatLines.join('\n') + '\n';
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'regex-patterns-alphabetical.txt';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded sorted pattern list (.txt)');
     });
 
     // Selected Node Floating Inspector Actions

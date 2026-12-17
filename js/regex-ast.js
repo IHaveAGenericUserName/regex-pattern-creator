@@ -1104,6 +1104,186 @@
     return replaceNodeById(root, target.id, wrapped);
   }
 
+  /* ------------------------------------------------------------------------
+   * Alphabetical Flat Pattern Expander
+   * Expands nested Alternations (and optionally `?` optional groups) into
+   * individual, sorted one-per-line regex patterns while preserving CharClasses
+   * (`[1-9]`), wildcards (`.*`), and escapes (`\s+`, `\.`).
+   * ------------------------------------------------------------------------ */
+  function expandPatternCombinations(root, options) {
+    const opts = Object.assign(
+      {
+        expandOptionals: true,
+        unescapeDisplay: false,
+        stripOuterWildcards: false,
+        maxCombinations: 10000
+      },
+      options || {}
+    );
+
+    if (!root) {
+      return { lines: [], totalCount: 0, truncated: false };
+    }
+
+    let truncated = false;
+    const maxLimit = opts.maxCombinations || 10000;
+
+    // Optionally unwrap leading/trailing `..*` or `.*` wrappers so list focuses on core items
+    let targetRoot = root;
+    if (opts.stripOuterWildcards && root.type === 'Sequence') {
+      const els = root.elements.slice();
+      // Strip leading `.` + `.*` or `.*`
+      while (
+        els.length > 1 &&
+        (els[0].type === 'Dot' ||
+          (els[0].type === 'Quantifier' && els[0].body && els[0].body.type === 'Dot'))
+      ) {
+        els.shift();
+      }
+      // Strip trailing `.*`
+      while (
+        els.length > 1 &&
+        els[els.length - 1].type === 'Quantifier' &&
+        els[els.length - 1].body &&
+        els[els.length - 1].body.type === 'Dot'
+      ) {
+        els.pop();
+      }
+      targetRoot = els.length === 1 ? els[0] : Nodes.sequence(els);
+    }
+
+    function expandNode(node) {
+      if (!node) return [''];
+
+      switch (node.type) {
+        case 'Literal':
+          return [
+            opts.unescapeDisplay
+              ? node.value || ''
+              : node.raw !== undefined
+              ? node.raw
+              : escapeLiteralString(node.value || '')
+          ];
+        case 'Dot':
+          return ['.'];
+        case 'Anchor':
+        case 'Escape':
+        case 'CharClass':
+          return [node.raw];
+
+        case 'Group': {
+          if (node.kind === 'inlineFlag') {
+            return ['(?' + node.flags + ')'];
+          }
+          if (
+            node.kind === 'lookahead' ||
+            node.kind === 'negLookahead' ||
+            node.kind === 'lookbehind' ||
+            node.kind === 'negLookbehind'
+          ) {
+            return [serializeAST(node)];
+          }
+          // Expand inner body directly without keeping wrapper `(...)` around expanded single branch!
+          return expandNode(node.body);
+        }
+
+        case 'Quantifier': {
+          // Optional `?` (min=0, max=1) on a Group, Alternation, or multi-token Sequence:
+          // e.g. `(\s+\(x86\))?`, `(System32|SysWOW64|WinSxS)?`, `(\.internal)?`
+          const isOptionalGroupOrAlt =
+            !node.lazy &&
+            node.symbol === '?' &&
+            node.body &&
+            (node.body.type === 'Group' ||
+              node.body.type === 'Alternation' ||
+              node.body.type === 'Sequence');
+
+          if (isOptionalGroupOrAlt) {
+            if (opts.expandOptionals) {
+              const presentList = expandNode(node.body);
+              return combineBranches(['', ...presentList]);
+            }
+            // Keep optional intact if expandOptionals is OFF, UNLESS it contains an inner alternation,
+            // or serialize as compact optional group:
+            return [serializeAST(node)];
+          }
+
+          // Other quantifiers (`*`, `+`, `{m,n}`, or single-char `?` like `https?` / `.?`): keep intact!
+          return [serializeAST(node)];
+        }
+
+        case 'Alternation': {
+          const all = [];
+          for (const branch of node.branches || []) {
+            const sub = expandNode(branch);
+            for (const item of sub) {
+              all.push(item);
+              if (all.length >= maxLimit) {
+                truncated = true;
+                return all;
+              }
+            }
+          }
+          return all.length > 0 ? all : [''];
+        }
+
+        case 'Sequence': {
+          let acc = [''];
+          for (const el of node.elements || []) {
+            const parts = expandNode(el);
+            const next = [];
+            for (const prefix of acc) {
+              for (const suffix of parts) {
+                next.push(prefix + suffix);
+                if (next.length >= maxLimit) {
+                  truncated = true;
+                  break;
+                }
+              }
+              if (truncated) break;
+            }
+            acc = next;
+          }
+          return acc;
+        }
+
+        default:
+          return [serializeAST(node)];
+      }
+    }
+
+    function combineBranches(arr) {
+      const seen = new Set();
+      const out = [];
+      for (const s of arr) {
+        if (!seen.has(s)) {
+          seen.add(s);
+          out.push(s);
+        }
+      }
+      return out;
+    }
+
+    const rawExpanded = expandNode(targetRoot);
+
+    // Deduplicate & sort alphabetically (case-insensitive primary sort, deterministic case-sensitive tie-breaker)
+    const uniqueSet = new Set();
+    for (const line of rawExpanded) {
+      if (line !== '') uniqueSet.add(line);
+    }
+
+    const sortedLines = Array.from(uniqueSet).sort((a, b) => {
+      const cmp = a.localeCompare(b, undefined, { sensitivity: 'base' });
+      return cmp !== 0 ? cmp : a < b ? -1 : a > b ? 1 : 0;
+    });
+
+    return {
+      lines: sortedLines,
+      totalCount: sortedLines.length,
+      truncated
+    };
+  }
+
   // Export public API
   RegexApp.AST = {
     Nodes,
@@ -1126,6 +1306,7 @@
     findNodeById,
     replaceNodeById,
     deleteNodeById,
-    addSiblingBranchAtNode
+    addSiblingBranchAtNode,
+    expandPatternCombinations
   };
 })();

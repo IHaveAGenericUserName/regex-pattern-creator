@@ -81,7 +81,8 @@
             <div class="view-tabs" role="tablist">
               <button type="button" class="view-tab is-active" data-view="flow">Flow Graph (L→R)</button>
               <button type="button" class="view-tab" data-view="outline">Outline Tree</button>
-              <button type="button" class="view-tab" data-view="split">Split Both</button>
+              <button type="button" class="view-tab" data-view="flatlist">Alphabetical List (A→Z)</button>
+              <button type="button" class="view-tab" data-view="split">Split Flow + Outline</button>
             </div>
 
             <input
@@ -106,6 +107,32 @@
         <div id="visualizerStage" class="visualizer-stage">
           <div id="flowCanvas" class="viz-canvas"></div>
           <div id="outlineCanvas" class="viz-canvas is-hidden"></div>
+
+          <!-- Alphabetical Expanded Flat List View -->
+          <div id="flatListCanvas" class="viz-canvas flatlist-pane is-hidden">
+            <div class="flatlist-header">
+              <div class="flatlist-controls-left">
+                <span id="flatListCountBadge" class="status-pill is-ok">0 patterns</span>
+                <label class="checkbox-row" style="align-items:center;">
+                  <input id="chkFlatExpandOptionals" type="checkbox" checked />
+                  <span>Expand optional groups <code>(?)</code></span>
+                </label>
+                <label class="checkbox-row" style="align-items:center;">
+                  <input id="chkFlatStripOuterWild" type="checkbox" />
+                  <span>Strip outer <code>.*</code> wrappers</span>
+                </label>
+                <label class="checkbox-row" style="align-items:center;">
+                  <input id="chkFlatUnescape" type="checkbox" />
+                  <span>Unescape literal slashes/dots</span>
+                </label>
+              </div>
+              <div class="flatlist-controls-right">
+                <button id="copyFlatListBtn" type="button" class="btn btn-sm btn-primary">Copy All Lines</button>
+                <button id="downloadFlatListBtn" type="button" class="btn btn-sm">Download .txt</button>
+              </div>
+            </div>
+            <div id="flatListBody" class="flatlist-body"></div>
+          </div>
 
           <!-- Floating Selected Node Inspector -->
           <div id="nodeInspectorBar" class="node-inspector is-hidden">

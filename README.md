@@ -11,9 +11,10 @@ Open [`index.html`](./index.html) directly in any modern browser (Chrome, Edge, 
 
 ## Features
 
-- **Dual Interactive Branching Tree Views**:
+- **Interactive Branching Tree & Alphabetical List Views**:
   - **Flow Graph (Left-to-Right SVG)**: Railroad-style branching diagram with smooth bezier forks, optional bypass arcs, pan/zoom, collapsible long branch lists, search filtering, and SVG export.
-  - **Collapsible Outline Tree**: Hierarchical folder-style tree with inline `+ Branch`, `Edit`, and `Delete` controls (plus a **Split Both** mode).
+  - **Collapsible Outline Tree**: Hierarchical folder-style tree with inline `+ Branch`, `Edit`, and `Delete` controls (plus a **Split Flow + Outline** mode).
+  - **Alphabetical List (A→Z)**: Expands all nested alternations and optional groups into a deduplicated, alphabetically sorted one-pattern-per-line list (preserving `[1-9]`, `.*`, `\s+`, etc.), with live search filtering, optional unescaping, per-line copy, **Copy All Lines**, and **Download .txt**.
 - **Smart Path Merger & Path Normalizer**:
   - Paste raw Windows paths or commands (1 or multiple lines) and automatically normalize `C:\` → `\Device\HarddiskVolume[1-9]\`, `Program Files (x86)` → `Program\s+Files(\s+\(x86\))?`, and UNC `\\server\share` → `\Device\Mup\server\share`.
   - Automatically routes items into existing nested groups — e.g. pasting `C:\Windows\System32\diag\sysquery.exe` detects `(System32|SysWOW64|WinSxS)?\.*(...)` and offers adding `sysquery\.exe` directly to that leaf list.
