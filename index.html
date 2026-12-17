@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; font-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';"
+  />
+  <title>Regex Pattern Creator &amp; Tree Visualizer</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">.*</div>
+        <div>
+          <div class="brand-title">Regex Pattern Creator &amp; Branch Visualizer</div>
+          <div class="brand-sub">Offline RE2 Regex Builder · Tree Simplifier · Smart Path Merger</div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <select id="presetSelect" class="select-input" title="Load Example Preset or Saved Pattern">
+          <option value="">Load Preset / Saved Pattern…</option>
+          <optgroup label="Built-in Examples">
+            <option value="example2_devicepaths">Example 2: NT Device &amp; MUP Executable Paths</option>
+            <option value="example1_commandline">Example 1: Command-Line &amp; Script Invocations</option>
+            <option value="blank_template">Starter Template: System32 / SysWOW64 Binaries</option>
+          </optgroup>
+          <optgroup id="savedPatternsOptGroup" label="Saved Browser Library"></optgroup>
+        </select>
+
+        <button id="saveLibraryBtn" type="button" class="btn" title="Save pattern to local browser library">Save</button>
+        <button id="exportJsonBtn" type="button" class="btn" title="Download pattern + test bench as JSON">Export JSON</button>
+        <button id="importJsonBtn" type="button" class="btn" title="Import JSON project file">Import</button>
+        <input id="importJsonFileInput" type="file" accept=".json,application/json" style="display:none" />
+
+        <button id="undoBtn" type="button" class="btn" disabled title="Undo (Ctrl+Z)">↶ Undo</button>
+        <button id="redoBtn" type="button" class="btn" disabled title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+        <button id="themeToggleBtn" type="button" class="btn" title="Toggle Dark / Light Theme">◐ Theme</button>
+      </div>
+    </header>
+
+    <!-- Collapsible / Editable Raw Regex Drawer -->
+    <section class="editor-drawer">
+      <div class="editor-header">
+        <div class="editor-header-left">
+          <strong>Active Regex Pattern</strong>
+          <span id="re2StatusBadge" class="status-pill is-ok">✓ RE2 Compatible</span>
+          <span id="charCounter" class="char-counter">0 chars</span>
+        </div>
+
+        <div class="editor-header-right">
+          <select id="groupStyleSelect" class="select-input" title="Group Parentheses Style">
+            <option value="capturing">Groups: Standard (...)</option>
+            <option value="noncapturing">Groups: Non-Capturing (?:...)</option>
+          </select>
+          <button id="prettyModeBtn" type="button" class="btn btn-sm">Multi-Line Format</button>
+          <button id="quickSimplifyBtn" type="button" class="btn btn-sm btn-emerald" title="Factor shared path prefixes &amp; extensions cleanly">⚡ Simplify Pattern</button>
+          <button id="copyRegexBtn" type="button" class="btn btn-sm btn-primary">Copy Regex</button>
+        </div>
+      </div>
+
+      <textarea
+        id="patternInput"
+        class="pattern-textarea"
+        spellcheck="false"
+        placeholder="Paste or build a regular expression pattern here…"
+      ></textarea>
+    </section>
+
+    <!-- Main Split Workspace -->
+    <main class="workspace-main">
+      <!-- Left: Interactive Branching Tree Visualizer (SVG Flow Graph + Outline Tree) -->
+      <section class="visualizer-pane">
+        <div class="visualizer-toolbar">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div class="view-tabs" role="tablist">
+              <button type="button" class="view-tab is-active" data-view="flow">Flow Graph (L→R)</button>
+              <button type="button" class="view-tab" data-view="outline">Outline Tree</button>
+              <button type="button" class="view-tab" data-view="split">Split Both</button>
+            </div>
+
+            <input
+              id="treeSearchInput"
+              type="search"
+              class="text-input"
+              style="width:185px; padding:4px 8px;"
+              placeholder="Find branch (e.g. winsxs, NebulaSuite)…"
+            />
+          </div>
+
+          <div class="viz-tools-right">
+            <button id="collapseListsBtn" type="button" class="btn btn-sm">Collapse Long Lists</button>
+            <button id="zoomOutBtn" type="button" class="btn btn-sm" title="Zoom Out">−</button>
+            <span id="zoomPercentLabel" style="font-family:var(--font-mono); font-size:11px; min-width:38px; text-align:center;">100%</span>
+            <button id="zoomInBtn" type="button" class="btn btn-sm" title="Zoom In">+</button>
+            <button id="fitScreenBtn" type="button" class="btn btn-sm">Fit</button>
+            <button id="exportSvgBtn" type="button" class="btn btn-sm" title="Download SVG Flow Diagram">SVG ↓</button>
+          </div>
+        </div>
+
+        <div id="visualizerStage" class="visualizer-stage">
+          <div id="flowCanvas" class="viz-canvas"></div>
+          <div id="outlineCanvas" class="viz-canvas is-hidden"></div>
+
+          <!-- Floating Selected Node Inspector -->
+          <div id="nodeInspectorBar" class="node-inspector is-hidden">
+            <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+              <span id="inspectorNodeType" class="outline-badge badge-alt">Node</span>
+              <span id="inspectorNodeSnippet" class="inspector-snippet"></span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button id="inspAddBranchBtn" type="button" class="btn btn-sm btn-primary">+ Add Sibling Here</button>
+              <button id="inspEditNodeBtn" type="button" class="btn btn-sm">✎ Edit Node</button>
+              <button id="inspDeleteNodeBtn" type="button" class="btn btn-sm btn-danger">🗑 Delete</button>
+              <button id="inspCloseBtn" type="button" class="btn btn-sm">✕</button>
+            </div>
+          </div>
+        </div>
+
+        <footer class="viz-footer">
+          <div class="legend-items">
+            <span><i class="legend-dot" style="background:#3b82f6"></i>Root / Device Path</span>
+            <span><i class="legend-dot" style="background:#6366f1"></i>Folder / Segment</span>
+            <span><i class="legend-dot" style="background:#10b981"></i>Executable / Script</span>
+            <span><i class="legend-dot" style="background:#f59e0b"></i>Wildcard / Anchor</span>
+            <span><i class="legend-dot" style="background:#14b8a6"></i>Char Class</span>
+          </div>
+          <span style="color:var(--text-muted)">Drag to pan · Scroll wheel to zoom · Click any node to edit or branch</span>
+        </footer>
+      </section>
+
+      <!-- Right: Tabbed Action Sidebar -->
+      <aside class="sidebar-pane">
+        <div class="sidebar-tabs">
+          <button type="button" class="sidebar-tab is-active" data-tab="add">+ Smart Add</button>
+          <button type="button" class="sidebar-tab" data-tab="simplify">⚡ Simplify &amp; Lint</button>
+          <button type="button" class="sidebar-tab" data-tab="test">✓ Live Test Bench</button>
+        </div>
+
+        <div class="sidebar-body">
+          <!-- TAB 1: SMART ADD ITEM -->
+          <div id="panelAdd" class="tab-panel">
+            <div class="section-card">
+              <div class="section-title">
+                <span>Add New Path, Command, or Fragment</span>
+                <select id="addInputModeSelect" class="select-input" style="padding:2px 6px; font-size:11.5px;">
+                  <option value="literal">Raw Literal (Auto-Escape)</option>
+                  <option value="regex">Raw Regex Fragment</option>
+                </select>
+              </div>
+              <p class="section-desc">
+                Paste one or more paths/commands (1 per line). Automatically routes into matching folders like
+                <code>(System32|SysWOW64|WinSxS)</code> or <code>Program Files</code>.
+              </p>
+
+              <textarea
+                id="smartAddInput"
+                class="form-textarea"
+                spellcheck="false"
+                placeholder="e.g. C:\Windows\System32\diag\sysquery.exe&#10;or C:\Program Files (x86)\NebulaSuite\Client\nebula_tray.exe"
+              ></textarea>
+
+              <div class="checkbox-list">
+                <label class="checkbox-row">
+                  <input id="chkDriveToNt" type="checkbox" checked />
+                  <span>
+                    Drive letter → NT Device Volume
+                    <span class="checkbox-hint">C:\… → \Device\HarddiskVolume[1-9]\…</span>
+                  </span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkProgFiles" type="checkbox" checked />
+                  <span>
+                    Flexible Program Files &amp; (x86)
+                    <span class="checkbox-hint">Program\s+Files(\s+\(x86\))?</span>
+                  </span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkUncToMup" type="checkbox" checked />
+                  <span>
+                    UNC path → MUP Device Path
+                    <span class="checkbox-hint">\\server\share → \Device\Mup\server\share</span>
+                  </span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkWildcardStar" type="checkbox" />
+                  <span>Treat <code>*</code> in pasted literal as <code>.*</code> wildcard</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkFlexSpaces" type="checkbox" />
+                  <span>Convert literal spaces into flexible <code>\s+</code></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkAutoAddToTest" type="checkbox" checked />
+                  <span>Also append sample to Live Test Bench</span>
+                </label>
+              </div>
+
+              <div style="margin-top:8px;">
+                <div style="font-size:11px; color:var(--text-secondary); margin-bottom:3px;">Normalized Regex Fragment Preview:</div>
+                <div id="normalizedPreviewCode" class="diff-box" style="max-height:70px; font-size:11.5px;"></div>
+              </div>
+            </div>
+
+            <div class="section-card">
+              <div class="section-title">
+                <span>Target Branch Placement</span>
+                <select id="targetModeSelect" class="select-input" style="padding:2px 6px; font-size:11.5px;">
+                  <option value="auto">Auto-Detect Best Branch</option>
+                  <option value="manual">Insert at Selected Tree Node</option>
+                </select>
+              </div>
+              <div id="mergeCandidatesList" class="candidate-list"></div>
+
+              <button id="commitSmartAddBtn" type="button" class="btn btn-primary" style="width:100%; justify-content:center; margin-top:10px; padding:7px 12px;">
+                + Merge Into Pattern
+              </button>
+            </div>
+          </div>
+
+          <!-- TAB 2: SIMPLIFY & LINT -->
+          <div id="panelSimplify" class="tab-panel is-hidden">
+            <div class="section-card">
+              <div class="section-title">
+                <span>Readable Segment Simplifier</span>
+              </div>
+              <p class="section-desc">
+                Factors shared folders, command prefixes, and extensions cleanly without mangling words into unreadable character tries.
+              </p>
+
+              <div class="checkbox-list">
+                <label class="checkbox-row">
+                  <input id="chkSimpPrefixes" type="checkbox" checked />
+                  <span>Factor shared folder &amp; command prefixes<span class="checkbox-hint">e.g. \Device\HarddiskVolume[1-9]\Windows\(…)</span></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkSimpSuffixes" type="checkbox" checked />
+                  <span>Factor shared extensions &amp; tail tokens<span class="checkbox-hint">e.g. (termbox|scriptshell|pkgdeploy)\.exe</span></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkSimpDedup" type="checkbox" checked />
+                  <span>Remove exact duplicate alternation branches</span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkSimpFlatten" type="checkbox" checked />
+                  <span>Flatten redundant nested groups <code>((a|b))</code></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkSimpDotDotStar" type="checkbox" />
+                  <span>Replace suspicious <code>..*</code> with <code>.*</code></span>
+                </label>
+              </div>
+
+              <button id="previewSimplifyBtn" type="button" class="btn btn-emerald" style="width:100%; justify-content:center; margin-top:8px;">
+                ⚡ Preview &amp; Apply Simplification
+              </button>
+            </div>
+
+            <div class="section-card">
+              <div class="section-title">
+                <span>RE2 &amp; Pattern Linter</span>
+              </div>
+              <div id="lintIssuesList"></div>
+            </div>
+          </div>
+
+          <!-- TAB 3: LIVE TEST BENCH -->
+          <div id="panelTest" class="tab-panel is-hidden">
+            <div class="section-card">
+              <div class="section-title">
+                <span>Sample Paths / Commands</span>
+                <span id="testSummaryPill" class="status-pill is-ok">0 / 0 matched</span>
+              </div>
+              <p class="section-desc">
+                One test string per line. <strong>Click any matched line below</strong> to highlight the exact branch route in the Flow Graph and Outline Tree!
+              </p>
+
+              <textarea
+                id="testBenchInput"
+                class="form-textarea"
+                style="min-height:110px;"
+                spellcheck="false"
+                placeholder="Paste sample file paths or command strings (1 per line)…"
+              ></textarea>
+
+              <div style="display:flex; gap:14px; margin-top:8px; flex-wrap:wrap;">
+                <label class="checkbox-row">
+                  <input id="chkTestIgnoreCase" type="checkbox" checked />
+                  <span>Case-insensitive <code>(?i)</code></span>
+                </label>
+                <label class="checkbox-row">
+                  <input id="chkTestFullLine" type="checkbox" />
+                  <span>Require full-line match <code>^…$</code></span>
+                </label>
+              </div>
+            </div>
+
+            <div id="testResultsList" class="test-result-list"></div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Simplification Diff & Equivalence Preview Modal -->
+  <div id="simplifyModal" class="modal-backdrop is-hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span>Readable Pattern Simplification Preview</span>
+        <button id="closeSimplifyModalBtn" type="button" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+          <div id="simpStatsSummary" style="font-size:13px;"></div>
+          <span id="simpEquivBadge" class="status-pill is-ok">✓ 100% Match Equivalence</span>
+        </div>
+
+        <div style="font-weight:600; font-size:12px; margin-bottom:4px;">Optimizations Applied:</div>
+        <ul id="simpChangesList" class="change-pill-list"></ul>
+
+        <div style="font-weight:600; font-size:12px; margin:10px 0 4px;">Before:</div>
+        <div id="simpBeforeBox" class="diff-box"></div>
+
+        <div style="font-weight:600; font-size:12px; margin:10px 0 4px; color:var(--emerald);">After (Readable Factored Output):</div>
+        <div id="simpAfterBox" class="diff-box is-after"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelSimplifyBtn" type="button" class="btn">Cancel</button>
+        <button id="applySimplifyBtn" type="button" class="btn btn-emerald">Apply Simplified Pattern</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Node Sub-Pattern Modal -->
+  <div id="editNodeModal" class="modal-backdrop is-hidden">
+    <div class="modal-card" style="max-width:540px;">
+      <div class="modal-header">
+        <span>Edit Selected Branch / Node</span>
+        <button id="closeEditModalBtn" type="button" class="btn btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="section-desc">Modify the regex fragment for this specific node or alternation group:</p>
+        <textarea id="editNodeInput" class="form-textarea" style="min-height:95px;" spellcheck="false"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelEditNodeBtn" type="button" class="btn">Cancel</button>
+        <button id="applyEditNodeBtn" type="button" class="btn btn-primary">Save Node Changes</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toastBanner" class="toast-banner is-hidden"></div>
+
+  <!-- Local Static Cached JS Modules (Classic Scripts: 100% file:// compatible with zero webserver) -->
+  <script defer src="js/regex-ast.js"></script>
+  <script defer src="js/path-normalizer.js"></script>
+  <script defer src="js/regex-simplify.js"></script>
+  <script defer src="js/regex-merger.js"></script>
+  <script defer src="js/regex-tester.js"></script>
+  <script defer src="js/view-flow.js"></script>
+  <script defer src="js/view-outline.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
